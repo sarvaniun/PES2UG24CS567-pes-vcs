@@ -262,8 +262,57 @@ int index_save(const Index *index) {
 //
 // Returns 0 on success, -1 on error.
 int index_add(Index *index, const char *path) {
-    // TODO: Implement file staging
-    // (See Lab Appendix for logical steps)
-    (void)index; (void)path;
-    return -1;
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+
+    char *content = malloc(st.st_size);
+    if (!content) {
+        fclose(f);
+        return -1;
+    }
+    if (fread(content, 1, st.st_size, f) != (size_t)st.st_size) {
+        free(content);
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+
+    ObjectID blob_id;
+    if (object_write(OBJ_BLOB, content, st.st_size, &blob_id) != 0) {
+        free(content);
+        return -1;
+    }
+    free(content);
+
+    // Determine mode: 100644 regular, 100755 executable
+    mode_t mode = (st.st_mode & S_IXUSR) ? 0100755 : 0100644;
+
+    IndexEntry *existing = index_find(index, path);
+    if (existing) {
+        existing->mode = mode;
+        existing->hash = blob_id;
+        existing->mtime_sec = st.st_mtime;
+        existing->size = st.st_size;
+    } else {
+        // Expand capacity if needed
+        if (index->count >= index->capacity) {
+            size_t new_cap = index->capacity ? index->capacity * 2 : 16;
+            IndexEntry *new_entries = realloc(index->entries, new_cap * sizeof(IndexEntry));
+            if (!new_entries) return -1;
+            index->entries = new_entries;
+            index->capacity = new_cap;
+        }
+        IndexEntry *entry = &index->entries[index->count++];
+        entry->mode = mode;
+        entry->hash = blob_id;
+        entry->mtime_sec = st.st_mtime;
+        entry->size = st.st_size;
+        entry->path = strdup(path);
+        if (!entry->path) return -1;
+    }
+
+    return index_save(index);
 }
