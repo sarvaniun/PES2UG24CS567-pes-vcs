@@ -25,6 +25,10 @@
 #include <unistd.h>
 #include <fcntl.h>
 
+// Forward declarations from other modules
+int tree_from_index(ObjectID *id_out);
+int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out);
+
 // Forward declarations (implemented in object.c)
 int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out);
 int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_t *len_out);
@@ -194,8 +198,61 @@ int head_update(const ObjectID *new_commit) {
 //
 // Returns 0 on success, -1 on error.
 int commit_create(const char *message, ObjectID *commit_id_out) {
-    // TODO: Implement commit creation
-    // (See Lab Appendix for logical steps)
-    (void)message; (void)commit_id_out;
-    return -1;
+    if (!message) return -1;
+
+    // 1. Build tree from index
+    ObjectID tree_id;
+    if (tree_from_index(&tree_id) != 0) {
+        return -1;
+    }
+
+    // 2. Read parent from HEAD (may fail for first commit)
+    ObjectID parent_id;
+    int has_parent = (head_read(&parent_id) == 0);
+
+    // 3. Get author and timestamp
+    const char *author = pes_author();
+    time_t now = time(NULL);
+
+    // 4. Fill Commit struct
+    Commit commit;
+    commit.tree = tree_id;
+    if (has_parent) {
+        commit.parent = parent_id;
+        commit.has_parent = 1;
+    } else {
+        commit.has_parent = 0;
+    }
+    strncpy(commit.author, author, sizeof(commit.author) - 1);
+    commit.author[sizeof(commit.author) - 1] = '\0';
+    commit.timestamp = (uint64_t)now;
+    strncpy(commit.message, message, sizeof(commit.message) - 1);
+    commit.message[sizeof(commit.message) - 1] = '\0';
+
+    // 5. Serialize
+    void *raw_data;
+    size_t raw_len;
+    if (commit_serialize(&commit, &raw_data, &raw_len) != 0) {
+        return -1;
+    }
+
+    // 6. Write commit object
+    ObjectID commit_id;
+    if (object_write(OBJ_COMMIT, raw_data, raw_len, &commit_id) != 0) {
+        free(raw_data);
+        return -1;
+    }
+    free(raw_data);
+
+    // 7. Output commit ID if requested
+    if (commit_id_out) {
+        *commit_id_out = commit_id;
+    }
+
+    // 8. Update HEAD
+    if (head_update(&commit_id) != 0) {
+        return -1;
+    }
+
+    return 0;
 }
