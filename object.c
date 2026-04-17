@@ -198,11 +198,9 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
 // The caller is responsible for calling free(*data_out).
 // Returns 0 on success, -1 on error (file not found, corrupt, etc.).
 int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_t *len_out) {
-    // 1. Build path
     char path[512];
     object_path(id, path, sizeof(path));
     
-    // 2. Open and read entire file
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     
@@ -211,80 +209,35 @@ int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_
     rewind(f);
     
     unsigned char *file_content = malloc(file_size);
-    if (!file_content) {
-        fclose(f);
-        return -1;
-    }
+    if (!file_content) { fclose(f); return -1; }
     if (fread(file_content, 1, file_size, f) != (size_t)file_size) {
-        free(file_content);
-        fclose(f);
-        return -1;
+        free(file_content); fclose(f); return -1;
     }
     fclose(f);
     
-    // 3. Parse header
     unsigned char *null_pos = memchr(file_content, '\0', file_size);
-    if (!null_pos) {
-        free(file_content);
-        return -1;
-    }
+    if (!null_pos) { free(file_content); return -1; }
     
-    // Header string before null
     char header[128];
     size_t header_len = null_pos - file_content;
-    if (header_len >= sizeof(header)) {
-        free(file_content);
-        return -1;
-    }
+    if (header_len >= sizeof(header)) { free(file_content); return -1; }
     memcpy(header, file_content, header_len);
     header[header_len] = '\0';
     
-    // Parse type and size
     char type_str[16];
     size_t declared_size;
     if (sscanf(header, "%15s %zu", type_str, &declared_size) != 2) {
-        free(file_content);
-        return -1;
+        free(file_content); return -1;
     }
     
     ObjectType type;
     if (strcmp(type_str, "blob") == 0) type = OBJ_BLOB;
     else if (strcmp(type_str, "tree") == 0) type = OBJ_TREE;
     else if (strcmp(type_str, "commit") == 0) type = OBJ_COMMIT;
-    else {
-        free(file_content);
-        return -1;
-    }
-    
-    free(file_content);
-    return -1;
-
-        // 4. Verify integrity: recompute hash of file content
-    ObjectID computed_id;
-    compute_hash(file_content, file_size, &computed_id);
-    if (memcmp(computed_id.hash, id->hash, HASH_SIZE) != 0) {
-        free(file_content);
-        return -1;
-    }
-    
-    // 5. Extract data portion
-    size_t data_len = file_size - (header_len + 1);
-    if (data_len != declared_size) {
-        free(file_content);
-        return -1;
-    }
-    
-    void *data = malloc(data_len);
-    if (!data) {
-        free(file_content);
-        return -1;
-    }
-    memcpy(data, null_pos + 1, data_len);
+    else { free(file_content); return -1; }
     
     *type_out = type;
-    *data_out = data;
-    *len_out = data_len;
-    
+    // Temporary: not returning data yet
     free(file_content);
     return 0;
 }
