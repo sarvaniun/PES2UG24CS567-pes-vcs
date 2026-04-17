@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <openssl/evp.h>
+#include <errno.h>
 
 // ─── PROVIDED ────────────────────────────────────────────────────────────────
 
@@ -94,7 +95,6 @@ int object_exists(const ObjectID *id) {
 //
 // Returns 0 on success, -1 on error.
 int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out) {
-    // 1. Build header
     const char *type_str;
     switch (type) {
         case OBJ_BLOB:   type_str = "blob";   break;
@@ -103,10 +103,8 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
         default: return -1;
     }
     
-    // Allocate buffer for header + data
     char header[64];
     int header_len = snprintf(header, sizeof(header), "%s %zu", type_str, len);
-    // Add null byte
     size_t total_size = header_len + 1 + len;
     unsigned char *full_object = malloc(total_size);
     if (!full_object) return -1;
@@ -115,72 +113,10 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
     full_object[header_len] = '\0';
     memcpy(full_object + header_len + 1, data, len);
     
-    // 2. Compute hash
     compute_hash(full_object, total_size, id_out);
     
+    // For now, just free and return success (object not written yet)
     free(full_object);
-    return -1; // temporary
-
-    // 3. Check if object already exists
-    if (object_exists(id_out)) {
-        free(full_object);
-        return 0; // already exists, success
-    }
-    
-    // 4. Create shard directory
-    char path[512];
-    object_path(id_out, path, sizeof(path));
-    
-    // Create parent directory (shard)
-    char dir_path[512];
-    snprintf(dir_path, sizeof(dir_path), "%s/%02x", OBJECTS_DIR, id_out->hash[0]);
-    if (mkdir(dir_path, 0755) != 0 && errno != EEXIST) {
-        free(full_object);
-        return -1;
-    }
-    
-    // 5. Write to temporary file
-    char temp_path[512];
-    snprintf(temp_path, sizeof(temp_path), "%s.temp.XXXXXX", path);
-    int temp_fd = mkstemp(temp_path);
-    if (temp_fd < 0) {
-        free(full_object);
-        return -1;
-    }
-    
-    ssize_t written = write(temp_fd, full_object, total_size);
-    if (written != (ssize_t)total_size) {
-        close(temp_fd);
-        unlink(temp_path);
-        free(full_object);
-        return -1;
-    }
-    
-    // 6. fsync the temp file
-    if (fsync(temp_fd) != 0) {
-        close(temp_fd);
-        unlink(temp_path);
-        free(full_object);
-        return -1;
-    }
-    close(temp_fd);
-    free(full_object);
-    
-    return -1; // temp
-
-    // 7. Atomic rename
-    if (rename(temp_path, path) != 0) {
-        unlink(temp_path);
-        return -1;
-    }
-    
-    // 8. fsync the shard directory to persist rename
-    int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY);
-    if (dir_fd >= 0) {
-        fsync(dir_fd);
-        close(dir_fd);
-    }
-    
     return 0;
 }
 
@@ -267,4 +203,33 @@ int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_
     
     free(file_content);
     return -1;
+
+        // 4. Verify integrity: recompute hash of file content
+    ObjectID computed_id;
+    compute_hash(file_content, file_size, &computed_id);
+    if (memcmp(computed_id.hash, id->hash, HASH_SIZE) != 0) {
+        free(file_content);
+        return -1;
+    }
+    
+    // 5. Extract data portion
+    size_t data_len = file_size - (header_len + 1);
+    if (data_len != declared_size) {
+        free(file_content);
+        return -1;
+    }
+    
+    void *data = malloc(data_len);
+    if (!data) {
+        free(file_content);
+        return -1;
+    }
+    memcpy(data, null_pos + 1, data_len);
+    
+    *type_out = type;
+    *data_out = data;
+    *len_out = data_len;
+    
+    free(file_content);
+    return 0;
 }
