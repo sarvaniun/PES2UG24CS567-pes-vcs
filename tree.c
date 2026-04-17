@@ -131,7 +131,78 @@ int tree_serialize(const Tree *tree, void **data_out, size_t *len_out) {
 //
 // Returns 0 on success, -1 on error.
 // Forward declaration
-static int write_tree_recursive(IndexEntry *entries, int count, ObjectID *out_id);
+// Recursively build a tree from a slice of index entries (already sorted by path)
+static int write_tree_recursive(IndexEntry *entries, int count, ObjectID *out_id) {
+    Tree tree;
+    tree.count = 0;
+
+    int i = 0;
+    while (i < count) {
+        char *path = entries[i].path;
+        char *slash = strchr(path, '/');
+
+        if (slash == NULL) {
+            // This is a file in the current directory
+            if (tree.count >= MAX_TREE_ENTRIES) return -1;
+            TreeEntry *entry = &tree.entries[tree.count++];
+            entry->mode = entries[i].mode;
+            strncpy(entry->name, path, sizeof(entry->name) - 1);
+            entry->name[sizeof(entry->name) - 1] = '\0';
+            memcpy(&entry->hash, &entries[i].hash, HASH_SIZE);
+            i++;
+        } else {
+            // This is a directory; collect all entries under this directory
+            size_t dir_len = slash - path;
+            char dir_name[256];
+            if (dir_len >= sizeof(dir_name)) return -1;
+            memcpy(dir_name, path, dir_len);
+            dir_name[dir_len] = '\0';
+
+            // Find all entries that start with "dirname/"
+            int j = i;
+            while (j < count &&
+                   strncmp(entries[j].path, dir_name, dir_len) == 0 &&
+                   entries[j].path[dir_len] == '/') {
+                j++;
+            }
+
+            // Create a sub-array of entries with the directory prefix stripped
+            int sub_count = j - i;
+            IndexEntry *sub_entries = malloc(sub_count * sizeof(IndexEntry));
+            if (!sub_entries) return -1;
+
+            for (int k = 0; k < sub_count; k++) {
+                sub_entries[k] = entries[i + k];
+                // Strip the directory prefix
+                sub_entries[k].path = entries[i + k].path + dir_len + 1;
+            }
+
+            // Recursively build the subtree
+            ObjectID subtree_id;
+            int ret = write_tree_recursive(sub_entries, sub_count, &subtree_id);
+            free(sub_entries);
+            if (ret != 0) return -1;
+
+            // Add the directory entry to the current tree
+            if (tree.count >= MAX_TREE_ENTRIES) return -1;
+            TreeEntry *entry = &tree.entries[tree.count++];
+            entry->mode = MODE_DIR;
+            strncpy(entry->name, dir_name, sizeof(entry->name) - 1);
+            entry->name[sizeof(entry->name) - 1] = '\0';
+            memcpy(&entry->hash, &subtree_id, HASH_SIZE);
+
+            i = j;
+        }
+    }
+
+    // Serialize and write the tree object
+    void *data;
+    size_t len;
+    if (tree_serialize(&tree, &data, &len) != 0) return -1;
+    int ret = object_write(OBJ_TREE, data, len, out_id);
+    free(data);
+    return ret;
+}
 
 static int cmp_index_by_path(const void *a, const void *b) {
     const IndexEntry *ea = (const IndexEntry *)a;
@@ -163,8 +234,13 @@ int tree_from_index(ObjectID *id_out) {
     // Sort index entries by path to group directories together
     qsort(idx.entries, idx.count, sizeof(IndexEntry), cmp_index_by_path);
 
-    // Call recursive helper (to be implemented next)
-    // For now, just return failure
-    (void)id_out;
-    return -1;
+    // After sorting, call recursive helper
+    int ret = write_tree_recursive(idx.entries, idx.count, id_out);
+    // Note: index entries are freed by index_free? The index_load allocates entries that must be freed.
+    // We should free the index entries here.
+    for (int i = 0; i < idx.count; i++) {
+        free(idx.entries[i].path);
+    }
+    free(idx.entries);
+    return ret;
 }
