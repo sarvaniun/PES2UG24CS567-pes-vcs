@@ -135,10 +135,55 @@ int index_status(const Index *index) {
 //
 // Returns 0 on success, -1 on error.
 int index_load(Index *index) {
-    // TODO: Implement index loading
-    // (See Lab Appendix for logical steps)
-    (void)index;
-    return -1;
+    index->entries = NULL;
+    index->count = 0;
+    index->capacity = 0;
+
+    FILE *f = fopen(INDEX_FILE, "r");
+    if (!f) {
+        // If file doesn't exist, it's not an error; just start with empty index.
+        return (errno == ENOENT) ? 0 : -1;
+    }
+
+    char line[1024];
+    while (fgets(line, sizeof(line), f)) {
+        // Remove trailing newline
+        line[strcspn(line, "\n")] = '\0';
+        if (line[0] == '\0') continue;
+
+        IndexEntry entry;
+        char hash_hex[HASH_HEX_SIZE + 1];
+        int n = 0;
+        // Format: <mode-octal> <hash-hex> <mtime-seconds> <size> <path>
+        if (sscanf(line, "%o %64s %ld %ld %n", &entry.mode, hash_hex,
+                   &entry.mtime_sec, &entry.size, &n) != 4) {
+            continue; // skip malformed lines
+        }
+        if (hex_to_hash(hash_hex, &entry.hash) != 0) continue;
+
+        // The rest of the line after the last parsed field is the path
+        entry.path = strdup(line + n);
+        if (!entry.path) {
+            fclose(f);
+            return -1;
+        }
+
+        // Expand array if needed
+        if (index->count >= index->capacity) {
+            size_t new_cap = index->capacity ? index->capacity * 2 : 16;
+            IndexEntry *new_entries = realloc(index->entries, new_cap * sizeof(IndexEntry));
+            if (!new_entries) {
+                free(entry.path);
+                fclose(f);
+                return -1;
+            }
+            index->entries = new_entries;
+            index->capacity = new_cap;
+        }
+        index->entries[index->count++] = entry;
+    }
+    fclose(f);
+    return 0;
 }
 
 // Save the index to .pes/index atomically.
