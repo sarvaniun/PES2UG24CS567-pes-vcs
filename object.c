@@ -237,7 +237,32 @@ int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_
     else { free(file_content); return -1; }
     
     *type_out = type;
-    // Temporary: not returning data yet
+    /    // 4. Verify integrity
+    ObjectID computed_id;
+    compute_hash(file_content, file_size, &computed_id);
+    if (memcmp(computed_id.hash, id->hash, HASH_SIZE) != 0) {
+        free(file_content);
+        return -1;
+    }
+    
+    // 5. Extract data
+    size_t data_len = file_size - (header_len + 1);
+    if (data_len != declared_size) {
+        free(file_content);
+        return -1;
+    }
+    
+    void *data = malloc(data_len);
+    if (!data) {
+        free(file_content);
+        return -1;
+    }
+    memcpy(data, null_pos + 1, data_len);
+    
+    *type_out = type;
+    *data_out = data;
+    *len_out = data_len;
+    
     free(file_content);
     return 0;
 }
