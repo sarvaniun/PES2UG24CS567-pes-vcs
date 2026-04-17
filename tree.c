@@ -16,7 +16,11 @@
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include "pes.h"
 
+// Forward declarations for object functions (implemented in object.c)
+extern int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out);
+extern int object_read(const ObjectID *id, ObjectType *type_out, void **data_out, size_t *len_out);
 // ─── Mode Constants ─────────────────────────────────────────────────────────
 
 #define MODE_FILE      0100644
@@ -132,6 +136,7 @@ int tree_serialize(const Tree *tree, void **data_out, size_t *len_out) {
 // Returns 0 on success, -1 on error.
 // Forward declaration
 // Recursively build a tree from a slice of index entries (already sorted by path)
+// Recursively build a tree from a slice of index entries (already sorted by path)
 static int write_tree_recursive(IndexEntry *entries, int count, ObjectID *out_id) {
     Tree tree;
     tree.count = 0;
@@ -172,9 +177,14 @@ static int write_tree_recursive(IndexEntry *entries, int count, ObjectID *out_id
             if (!sub_entries) return -1;
 
             for (int k = 0; k < sub_count; k++) {
+                // Copy the whole entry
                 sub_entries[k] = entries[i + k];
-                // Strip the directory prefix
-                sub_entries[k].path = entries[i + k].path + dir_len + 1;
+                // Adjust the path to be relative (skip "dirname/")
+                // Since path is a fixed array, we must copy the substring
+                const char *old_path = entries[i + k].path;
+                const char *relative_path = old_path + dir_len + 1; // skip "dirname/"
+                strncpy(sub_entries[k].path, relative_path, sizeof(sub_entries[k].path) - 1);
+                sub_entries[k].path[sizeof(sub_entries[k].path) - 1] = '\0';
             }
 
             // Recursively build the subtree
@@ -216,7 +226,6 @@ int tree_from_index(ObjectID *id_out) {
         return -1;
     }
 
-    // Empty index -> empty tree
     if (idx.count == 0) {
         Tree empty_tree = { .count = 0 };
         void *data;
@@ -229,17 +238,9 @@ int tree_from_index(ObjectID *id_out) {
         return ret;
     }
 
-    // Sort index entries by path
     qsort(idx.entries, idx.count, sizeof(IndexEntry), cmp_index_by_path);
 
-    // Build tree recursively
     int ret = write_tree_recursive(idx.entries, idx.count, id_out);
-
-    // Clean up index entries
-    for (int i = 0; i < idx.count; i++) {
-        free(idx.entries[i].path);
-    }
-    free(idx.entries);
-
+    // No cleanup needed; index uses static arrays
     return ret;
 }
