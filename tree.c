@@ -211,7 +211,6 @@ static int cmp_index_by_path(const void *a, const void *b) {
 }
 
 int tree_from_index(ObjectID *id_out) {
-    // Load the current index
     Index idx;
     if (index_load(&idx) != 0) {
         return -1;
@@ -219,7 +218,6 @@ int tree_from_index(ObjectID *id_out) {
 
     // Empty index -> empty tree
     if (idx.count == 0) {
-        // Write an empty tree object
         Tree empty_tree = { .count = 0 };
         void *data;
         size_t len;
@@ -231,16 +229,17 @@ int tree_from_index(ObjectID *id_out) {
         return ret;
     }
 
-    // Sort index entries by path to group directories together
+    // Sort index entries by path
     qsort(idx.entries, idx.count, sizeof(IndexEntry), cmp_index_by_path);
 
-    // After sorting, call recursive helper
+    // Build tree recursively
     int ret = write_tree_recursive(idx.entries, idx.count, id_out);
-    // Note: index entries are freed by index_free? The index_load allocates entries that must be freed.
-    // We should free the index entries here.
+
+    // Clean up index entries
     for (int i = 0; i < idx.count; i++) {
         free(idx.entries[i].path);
     }
     free(idx.entries);
+
     return ret;
 }
