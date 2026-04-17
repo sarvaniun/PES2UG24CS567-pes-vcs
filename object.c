@@ -147,8 +147,31 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
         return -1;
     }
     
+    // For now, close and return success (fsync and rename later)
+        // ... after write ...
+    // 6. fsync the temp file
+    if (fsync(temp_fd) != 0) {
+        close(temp_fd);
+        unlink(temp_path);
+        free(full_object);
+        return -1;
+    }
     close(temp_fd);
     free(full_object);
+    
+    // 7. Atomic rename
+    if (rename(temp_path, path) != 0) {
+        unlink(temp_path);
+        return -1;
+    }
+    
+    // 8. fsync the shard directory
+    int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY);
+    if (dir_fd >= 0) {
+        fsync(dir_fd);
+        close(dir_fd);
+    }
+    
     return 0;
 }
 
