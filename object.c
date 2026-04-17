@@ -121,6 +121,54 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
     // (To be continued in next commit)
     free(full_object);
     return -1; // temporary
+
+    // 3. Check if object already exists
+    if (object_exists(id_out)) {
+        free(full_object);
+        return 0; // already exists, success
+    }
+    
+    // 4. Create shard directory
+    char path[512];
+    object_path(id_out, path, sizeof(path));
+    
+    // Create parent directory (shard)
+    char dir_path[512];
+    snprintf(dir_path, sizeof(dir_path), "%s/%02x", OBJECTS_DIR, id_out->hash[0]);
+    if (mkdir(dir_path, 0755) != 0 && errno != EEXIST) {
+        free(full_object);
+        return -1;
+    }
+    
+    // 5. Write to temporary file
+    char temp_path[512];
+    snprintf(temp_path, sizeof(temp_path), "%s.temp.XXXXXX", path);
+    int temp_fd = mkstemp(temp_path);
+    if (temp_fd < 0) {
+        free(full_object);
+        return -1;
+    }
+    
+    ssize_t written = write(temp_fd, full_object, total_size);
+    if (written != (ssize_t)total_size) {
+        close(temp_fd);
+        unlink(temp_path);
+        free(full_object);
+        return -1;
+    }
+    
+    // 6. fsync the temp file
+    if (fsync(temp_fd) != 0) {
+        close(temp_fd);
+        unlink(temp_path);
+        free(full_object);
+        return -1;
+    }
+    close(temp_fd);
+    free(full_object);
+    
+    // (To be continued)
+    return -1; // temp
 }
 
 // Read an object from the store.
