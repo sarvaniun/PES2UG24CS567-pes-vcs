@@ -130,6 +130,15 @@ int tree_serialize(const Tree *tree, void **data_out, size_t *len_out) {
 //   - object_write    : save that binary buffer to the store as OBJ_TREE
 //
 // Returns 0 on success, -1 on error.
+// Forward declaration
+static int write_tree_recursive(IndexEntry *entries, int count, ObjectID *out_id);
+
+static int cmp_index_by_path(const void *a, const void *b) {
+    const IndexEntry *ea = (const IndexEntry *)a;
+    const IndexEntry *eb = (const IndexEntry *)b;
+    return strcmp(ea->path, eb->path);
+}
+
 int tree_from_index(ObjectID *id_out) {
     // Load the current index
     Index idx;
@@ -151,6 +160,11 @@ int tree_from_index(ObjectID *id_out) {
         return ret;
     }
 
+    // Sort index entries by path to group directories together
+    qsort(idx.entries, idx.count, sizeof(IndexEntry), cmp_index_by_path);
+
+    // Call recursive helper (to be implemented next)
+    // For now, just return failure
     (void)id_out;
     return -1;
 }
