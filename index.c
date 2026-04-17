@@ -118,9 +118,8 @@ int index_load(Index *index) {
         IndexEntry *entry = &index->entries[index->count];
         char hash_hex[HASH_HEX_SIZE + 1];
         int n = 0;
-        // mtime_sec and size are uint64_t, use %lu
-        if (sscanf(line, "%o %64s %lu %lu %n", &entry->mode, hash_hex,
-                   &entry->mtime_sec, &entry->size, &n) != 4) {
+        if (sscanf(line, "%o %64s %lu %u %n", &entry->mode, hash_hex,
+           &entry->mtime_sec, &entry->size, &n) != 4) {
             continue;
         }
         if (hex_to_hash(hash_hex, &entry->hash) != 0) continue;
@@ -141,19 +140,32 @@ static int cmp_index_by_path_save(const void *a, const void *b) {
 }
 
 int index_save(const Index *index) {
-    IndexEntry sorted[MAX_INDEX_ENTRIES];
+    if (!index || index->count < 0 || index->count > MAX_INDEX_ENTRIES) {
+        return -1;
+    }
+
+    // Allocate sorted array on heap to avoid stack overflow
+    IndexEntry *sorted = malloc(index->count * sizeof(IndexEntry));
+    if (!sorted) return -1;
     memcpy(sorted, index->entries, index->count * sizeof(IndexEntry));
     qsort(sorted, index->count, sizeof(IndexEntry), cmp_index_by_path_save);
+
+    // Ensure .pes directory exists (just in case)
+    mkdir(PES_DIR, 0755);
 
     char temp_path[512];
     snprintf(temp_path, sizeof(temp_path), "%s.temp.XXXXXX", INDEX_FILE);
     int fd = mkstemp(temp_path);
-    if (fd < 0) return -1;
+    if (fd < 0) {
+        free(sorted);
+        return -1;
+    }
 
     FILE *f = fdopen(fd, "w");
     if (!f) {
         close(fd);
         unlink(temp_path);
+        free(sorted);
         return -1;
     }
 
@@ -161,7 +173,7 @@ int index_save(const Index *index) {
         const IndexEntry *e = &sorted[i];
         char hex[HASH_HEX_SIZE + 1];
         hash_to_hex(&e->hash, hex);
-        fprintf(f, "%06o %s %lu %lu %s\n",
+        fprintf(f, "%06o %s %lu %u %s\n",
                 e->mode, hex, e->mtime_sec, e->size, e->path);
     }
 
@@ -171,8 +183,11 @@ int index_save(const Index *index) {
 
     if (rename(temp_path, INDEX_FILE) != 0) {
         unlink(temp_path);
+        free(sorted);
         return -1;
     }
+
+    free(sorted);
     return 0;
 }
 
