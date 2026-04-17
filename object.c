@@ -118,7 +118,6 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
     // 2. Compute hash
     compute_hash(full_object, total_size, id_out);
     
-    // (To be continued in next commit)
     free(full_object);
     return -1; // temporary
 
@@ -167,8 +166,22 @@ int object_write(ObjectType type, const void *data, size_t len, ObjectID *id_out
     close(temp_fd);
     free(full_object);
     
-    // (To be continued)
     return -1; // temp
+
+    // 7. Atomic rename
+    if (rename(temp_path, path) != 0) {
+        unlink(temp_path);
+        return -1;
+    }
+    
+    // 8. fsync the shard directory to persist rename
+    int dir_fd = open(dir_path, O_RDONLY | O_DIRECTORY);
+    if (dir_fd >= 0) {
+        fsync(dir_fd);
+        close(dir_fd);
+    }
+    
+    return 0;
 }
 
 // Read an object from the store.
