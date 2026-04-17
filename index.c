@@ -187,53 +187,47 @@ static int cmp_index_by_path_save(const void *a, const void *b) {
     return strcmp(ea->path, eb->path);
 }
 
+static int cmp_index_by_path_save(const void *a, const void *b) {
+    const IndexEntry *ea = (const IndexEntry *)a;
+    const IndexEntry *eb = (const IndexEntry *)b;
+    return strcmp(ea->path, eb->path);
+}
+
 int index_save(const Index *index) {
-    // Create a sorted copy
-    IndexEntry *sorted = malloc(index->count * sizeof(IndexEntry));
-    if (!sorted) return -1;
+    // Copy entries to sort them (since index->entries is const)
+    IndexEntry sorted[MAX_INDEX_ENTRIES];
     memcpy(sorted, index->entries, index->count * sizeof(IndexEntry));
     qsort(sorted, index->count, sizeof(IndexEntry), cmp_index_by_path_save);
 
-    // Write to temporary file
     char temp_path[512];
     snprintf(temp_path, sizeof(temp_path), "%s.temp.XXXXXX", INDEX_FILE);
     int fd = mkstemp(temp_path);
-    if (fd < 0) {
-        free(sorted);
-        return -1;
-    }
+    if (fd < 0) return -1;
+
     FILE *f = fdopen(fd, "w");
     if (!f) {
         close(fd);
         unlink(temp_path);
-        free(sorted);
         return -1;
     }
 
     for (int i = 0; i < index->count; i++) {
-        IndexEntry *e = &sorted[i];
+        const IndexEntry *e = &sorted[i];
         char hex[HASH_HEX_SIZE + 1];
         hash_to_hex(&e->hash, hex);
-        fprintf(f, "%06o %s %ld %ld %s\n",
-                e->mode, hex, (long)e->mtime_sec, (long)e->size, e->path);
+        fprintf(f, "%06o %s %u %u %s\n",
+                e->mode, hex, e->mtime_sec, e->size, e->path);
     }
 
     fflush(f);
-    if (fsync(fileno(f)) != 0) {
-        fclose(f);
-        unlink(temp_path);
-        free(sorted);
-        return -1;
-    }
+    fsync(fileno(f));
     fclose(f);
 
     if (rename(temp_path, INDEX_FILE) != 0) {
         unlink(temp_path);
-        free(sorted);
         return -1;
     }
 
-    free(sorted);
     return 0;
 }
 
@@ -272,7 +266,6 @@ int index_add(Index *index, const char *path) {
     }
     free(content);
 
-    // Determine mode: 100644 regular, 100755 executable
     mode_t mode = (st.st_mode & S_IXUSR) ? 0100755 : 0100644;
 
     IndexEntry *existing = index_find(index, path);
@@ -282,21 +275,17 @@ int index_add(Index *index, const char *path) {
         existing->mtime_sec = st.st_mtime;
         existing->size = st.st_size;
     } else {
-        // Expand capacity if needed
-        if (index->count >= index->capacity) {
-            size_t new_cap = index->capacity ? index->capacity * 2 : 16;
-            IndexEntry *new_entries = realloc(index->entries, new_cap * sizeof(IndexEntry));
-            if (!new_entries) return -1;
-            index->entries = new_entries;
-            index->capacity = new_cap;
+        if (index->count >= MAX_INDEX_ENTRIES) {
+            fprintf(stderr, "error: index full\n");
+            return -1;
         }
         IndexEntry *entry = &index->entries[index->count++];
         entry->mode = mode;
         entry->hash = blob_id;
         entry->mtime_sec = st.st_mtime;
         entry->size = st.st_size;
-        entry->path = strdup(path);
-        if (!entry->path) return -1;
+        strncpy(entry->path, path, sizeof(entry->path) - 1);
+        entry->path[sizeof(entry->path) - 1] = '\0';
     }
 
     return index_save(index);
