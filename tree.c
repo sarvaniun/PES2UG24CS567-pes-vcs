@@ -10,17 +10,12 @@
 //   "100644 hello.txt\0" followed by 32 raw bytes of SHA-256
 
 #include "tree.h"
+#include "index.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
 #include <sys/stat.h>
-
-static int cmp_entry(const void *a, const void *b) {
-    const TreeEntry *ea = (const TreeEntry*)a;
-    const TreeEntry *eb = (const TreeEntry*)b;
-    return strcmp(ea->name, eb->name);
-}
 
 // ─── Mode Constants ─────────────────────────────────────────────────────────
 
@@ -92,33 +87,31 @@ static int compare_tree_entries(const void *a, const void *b) {
 // Serialize a Tree struct into binary format for storage.
 // Caller must free(*data_out).
 // Returns 0 on success, -1 on error.
-int tree_serialize(const Tree *tree, void **out_data, size_t *out_len) {
-    // First, sort entries by name for deterministic output
-    qsort(tree->entries, tree->entry_count, sizeof(TreeEntry), cmp_entry);
-    
-    // Calculate total size needed
-    size_t total = 0;
-    for (size_t i = 0; i < tree->entry_count; i++) {
-        // format: "<mode> <name>\0" + HASH_SIZE bytes
-        // mode is up to 6 octal digits + space + name + null byte
-        total += 7 + strlen(tree->entries[i].name) + HASH_SIZE;
+int tree_serialize(const Tree *tree, void **data_out, size_t *len_out) {
+    // Estimate max size: (6 bytes mode + 1 byte space + 256 bytes name + 1 byte null + 32 bytes hash) per entry
+    size_t max_size = tree->count * 296; 
+    uint8_t *buffer = malloc(max_size);
+    if (!buffer) return -1;
+
+    // Create a mutable copy to sort entries (Git requirement)
+    Tree sorted_tree = *tree;
+    qsort(sorted_tree.entries, sorted_tree.count, sizeof(TreeEntry), compare_tree_entries);
+
+    size_t offset = 0;
+    for (int i = 0; i < sorted_tree.count; i++) {
+        const TreeEntry *entry = &sorted_tree.entries[i];
+        
+        // Write mode and name (%o writes octal correctly for Git standards)
+        int written = sprintf((char *)buffer + offset, "%o %s", entry->mode, entry->name);
+        offset += written + 1; // +1 to step over the null terminator written by sprintf
+        
+        // Write binary hash
+        memcpy(buffer + offset, entry->hash.hash, HASH_SIZE);
+        offset += HASH_SIZE;
     }
-    
-    unsigned char *data = malloc(total);
-    if (!data) return -1;
-    
-    unsigned char *ptr = data;
-    for (size_t i = 0; i < tree->entry_count; i++) {
-        TreeEntry *e = &tree->entries[i];
-        int len = sprintf((char*)ptr, "%06o %s", e->mode, e->name);
-        ptr[len] = '\0';
-        ptr += len + 1;
-        memcpy(ptr, e->hash.hash, HASH_SIZE);
-        ptr += HASH_SIZE;
-    }
-    
-    *out_data = data;
-    *out_len = total;
+
+    *data_out = buffer;
+    *len_out = offset;
     return 0;
 }
 
@@ -138,8 +131,26 @@ int tree_serialize(const Tree *tree, void **out_data, size_t *out_len) {
 //
 // Returns 0 on success, -1 on error.
 int tree_from_index(ObjectID *id_out) {
-    // TODO: Implement recursive tree building
-    // (See Lab Appendix for logical steps)
+    // Load the current index
+    Index idx;
+    if (index_load(&idx) != 0) {
+        return -1;
+    }
+
+    // Empty index -> empty tree
+    if (idx.count == 0) {
+        // Write an empty tree object
+        Tree empty_tree = { .count = 0 };
+        void *data;
+        size_t len;
+        if (tree_serialize(&empty_tree, &data, &len) != 0) {
+            return -1;
+        }
+        int ret = object_write(OBJ_TREE, data, len, id_out);
+        free(data);
+        return ret;
+    }
+
     (void)id_out;
     return -1;
 }
