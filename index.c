@@ -196,11 +196,60 @@ int index_load(Index *index) {
 //   - rename                           : atomically moving the temp file over the old index
 //
 // Returns 0 on success, -1 on error.
+static int cmp_index_by_path_save(const void *a, const void *b) {
+    const IndexEntry *ea = (const IndexEntry *)a;
+    const IndexEntry *eb = (const IndexEntry *)b;
+    return strcmp(ea->path, eb->path);
+}
+
 int index_save(const Index *index) {
-    // TODO: Implement atomic index saving
-    // (See Lab Appendix for logical steps)
-    (void)index;
-    return -1;
+    // Create a sorted copy
+    IndexEntry *sorted = malloc(index->count * sizeof(IndexEntry));
+    if (!sorted) return -1;
+    memcpy(sorted, index->entries, index->count * sizeof(IndexEntry));
+    qsort(sorted, index->count, sizeof(IndexEntry), cmp_index_by_path_save);
+
+    // Write to temporary file
+    char temp_path[512];
+    snprintf(temp_path, sizeof(temp_path), "%s.temp.XXXXXX", INDEX_FILE);
+    int fd = mkstemp(temp_path);
+    if (fd < 0) {
+        free(sorted);
+        return -1;
+    }
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        unlink(temp_path);
+        free(sorted);
+        return -1;
+    }
+
+    for (int i = 0; i < index->count; i++) {
+        IndexEntry *e = &sorted[i];
+        char hex[HASH_HEX_SIZE + 1];
+        hash_to_hex(&e->hash, hex);
+        fprintf(f, "%06o %s %ld %ld %s\n",
+                e->mode, hex, (long)e->mtime_sec, (long)e->size, e->path);
+    }
+
+    fflush(f);
+    if (fsync(fileno(f)) != 0) {
+        fclose(f);
+        unlink(temp_path);
+        free(sorted);
+        return -1;
+    }
+    fclose(f);
+
+    if (rename(temp_path, INDEX_FILE) != 0) {
+        unlink(temp_path);
+        free(sorted);
+        return -1;
+    }
+
+    free(sorted);
+    return 0;
 }
 
 // Stage a file for the next commit.
